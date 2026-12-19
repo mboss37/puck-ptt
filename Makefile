@@ -1,14 +1,16 @@
 APP_NAME := PuckPTT
 BUNDLE := $(APP_NAME).app
 BINARY := puck-ptt
-SRC := puck_ptt.swift
+SRC := $(wildcard Sources/*.swift)
+UNIT_SRC := Sources/AgentRoster.swift Tests/main.swift
+UNIT_BIN := .build/unit-tests
 PLIST := Resources/Info.plist
 DMG := $(APP_NAME).dmg
 STAGE := dmg-stage
 SIGN_ID ?= -
 FRAMEWORKS := -framework AppKit -framework CoreBluetooth -framework CoreAudio -framework ApplicationServices
 
-.PHONY: all build app dmg test handshake clean
+.PHONY: all build app dmg test unit handshake clean
 
 all: app
 
@@ -31,11 +33,16 @@ dmg: app
 	hdiutil create -volname "$(APP_NAME)" -srcfolder $(STAGE) -ov -format UDZO $(DMG)
 	rm -rf $(STAGE)
 
-test:
+test: unit
 	scripts/check-backlog.sh
+
+unit:
+	mkdir -p .build
+	swiftc $(UNIT_SRC) -o $(UNIT_BIN)
+	./$(UNIT_BIN)
 
 handshake: build
 	./$(BINARY) --test
 
 clean:
-	rm -rf $(BINARY) $(BUNDLE) $(DMG) $(STAGE)
+	rm -rf $(BINARY) $(BUNDLE) $(DMG) $(STAGE) .build

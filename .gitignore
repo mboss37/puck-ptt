@@ -3,6 +3,7 @@ puck-ptt
 PuckPTT.app/
 PuckPTT.dmg
 dmg-stage/
+.build/
 
 # macOS
 .DS_Store
