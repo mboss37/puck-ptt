@@ -226,15 +226,18 @@ final class MicController {
     private var lastLiveVolumes: [String: [UInt32: Float32]] = [:]
     private var lastWrittenLiveVolumes: [String: [UInt32: Float32]] = [:]
     private var defaultDeviceListener: AudioObjectPropertyListenerBlock?
+    private var agcGuardTimer: DispatchSourceTimer?
     var mutedVolumeFloor: Float32
     var onDefaultDeviceChanged: (() -> Void)?
 
     init(mutedVolumeFloor: Float32 = defaultMutedFloor) {
         self.mutedVolumeFloor = min(max(mutedVolumeFloor, 0.0), 1.0)
         registerDefaultDeviceListener()
+        startAGCGuard()
     }
 
     deinit {
+        agcGuardTimer?.cancel()
         if let listener = defaultDeviceListener {
             var addr = AudioObjectPropertyAddress(
                 mSelector: kAudioHardwarePropertyDefaultInputDevice,
@@ -247,6 +250,54 @@ final class MicController {
                 DispatchQueue.main,
                 listener
             )
+        }
+    }
+
+    /// Prevents Chromium/WebRTC Automatic Gain Control (AGC) from dragging the
+    /// macOS input volume slider back up while PuckPTT is muted.
+    private func startAGCGuard() {
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
+        timer.schedule(deadline: .now() + 0.25, repeating: 0.25)
+        timer.setEventHandler { [weak self] in
+            guard let self = self, self.currentMuted else { return }
+            self.enforceMutedFloorSilently()
+        }
+        timer.resume()
+        agcGuardTimer = timer
+    }
+
+    private func enforceMutedFloorSilently() {
+        guard let device = defaultInputDevice(), mutedDevices[device.uid] != nil else { return }
+        let hardMute = mutedVolumeFloor <= 0.0
+        if hardMute {
+            var muteAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyMute,
+                mScope: kAudioDevicePropertyScopeInput,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            var currentMute: UInt32 = 0
+            var size = UInt32(MemoryLayout<UInt32>.size)
+            if AudioObjectHasProperty(device.id, &muteAddr),
+               AudioObjectGetPropertyData(device.id, &muteAddr, 0, nil, &size, &currentMute) == noErr,
+               currentMute == 0 {
+                var one: UInt32 = 1
+                AudioObjectSetPropertyData(device.id, &muteAddr, 0, nil, size, &one)
+            }
+        }
+        for ch in inputChannelElements(for: device.id) {
+            var volAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyVolumeScalar,
+                mScope: kAudioDevicePropertyScopeInput,
+                mElement: ch
+            )
+            var current: Float32 = 0
+            var size = UInt32(MemoryLayout<Float32>.size)
+            guard AudioObjectHasProperty(device.id, &volAddr),
+                  AudioObjectGetPropertyData(device.id, &volAddr, 0, nil, &size, &current) == noErr else { continue }
+            if current > mutedVolumeFloor + 0.005 {
+                var floor = mutedVolumeFloor
+                AudioObjectSetPropertyData(device.id, &volAddr, 0, nil, size, &floor)
+            }
         }
     }
 
