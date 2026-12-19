@@ -1,0 +1,10 @@
+# Build artifacts
+puck-ptt
+PuckPTT.app/
+PuckPTT.dmg
+dmg-stage/
+
+# macOS
+.DS_Store
+*.swp
+*~

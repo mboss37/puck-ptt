@@ -1,0 +1,37 @@
+APP_NAME := PuckPTT
+BUNDLE := $(APP_NAME).app
+BINARY := puck-ptt
+SRC := puck_ptt.swift
+PLIST := Resources/Info.plist
+DMG := $(APP_NAME).dmg
+STAGE := dmg-stage
+FRAMEWORKS := -framework AppKit -framework CoreBluetooth -framework CoreAudio
+
+.PHONY: all build app dmg test clean
+
+all: app
+
+build: $(SRC)
+	swiftc -O $(SRC) -o $(BINARY) $(FRAMEWORKS)
+
+app: $(SRC) $(PLIST)
+	rm -rf $(BUNDLE)
+	mkdir -p $(BUNDLE)/Contents/MacOS
+	cp $(PLIST) $(BUNDLE)/Contents/Info.plist
+	swiftc -O $(SRC) -o $(BUNDLE)/Contents/MacOS/$(APP_NAME) $(FRAMEWORKS)
+	cp $(BUNDLE)/Contents/MacOS/$(APP_NAME) $(BINARY)
+	codesign --force --deep --sign - $(BUNDLE)
+
+dmg: app
+	rm -rf $(STAGE) $(DMG)
+	mkdir -p $(STAGE)
+	cp -R $(BUNDLE) $(STAGE)/
+	ln -s /Applications $(STAGE)/Applications
+	hdiutil create -volname "$(APP_NAME)" -srcfolder $(STAGE) -ov -format UDZO $(DMG)
+	rm -rf $(STAGE)
+
+test: build
+	./$(BINARY) --test
+
+clean:
+	rm -rf $(BINARY) $(BUNDLE) $(DMG) $(STAGE)
