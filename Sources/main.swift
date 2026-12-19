@@ -577,6 +577,7 @@ final class PuckPTT: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, 
     private var rxChar: CBCharacteristic?
     private var rxNotifying = false
     private let mic: MicController
+    private let agents = AgentSwitcher()
     private var statusBar: StatusBarController?
 
     private var rxBuffer = ""
@@ -594,6 +595,7 @@ final class PuckPTT: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, 
     private let testMode: Bool
     private var targetUUID: UUID?
     private var connectedName: String = defaultNameHint
+    private var agentError: String?
 
     init(testMode: Bool = false) {
         self.testMode = testMode
@@ -659,7 +661,13 @@ final class PuckPTT: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, 
             return "Connecting (\(connectedName)) • \(micName) • \(mic.currentMuted ? "MUTED" : "LIVE")"
         }
         let state = mic.currentMuted ? "MUTED" : "LIVE"
-        return "Connected (\(connectedName)) • \(micName) • \(state)"
+        var text = "Connected (\(connectedName)) • \(micName) • \(state)"
+        if let error = agentError {
+            text += " • \(error)"
+        } else if let agent = agents.active {
+            text += " • Agent: \(agent.displayName)"
+        }
+        return text
     }
 
     private func refreshStatusUI() {
@@ -694,6 +702,22 @@ final class PuckPTT: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, 
             statusBar?.setState(ok ? .muted : .error)
             sendPuckCommand(ok ? "LED2.reset();" : "LED2.set();")
         }
+    }
+
+    private func switchAgent() {
+        guard isReady else { return }
+        switch agents.switchToNext() {
+        case .success(let agent):
+            agentError = nil
+            print("[agent] Switched to \(agent.displayName)")
+            sendPuckCommand("LED3.set();setTimeout(function(){LED3.reset();},200);")
+        case .failure(let error):
+            agentError = error.message
+            print("[agent] Switch failed: \(error.message)")
+            sendPuckCommand("LED1.set();setTimeout(function(){LED1.reset();},200);")
+        }
+        fflush(stdout)
+        refreshStatusUI()
     }
 
     private func forgetDeviceAndRescan() {
@@ -1060,12 +1084,13 @@ final class PuckPTT: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, 
             } else {
                 let ok = mic.setMuted(true, log: true)
                 statusBar?.setState(ok ? .muted : .error)
+                agents.prepare()
             }
         case .tap:
             toggleMic()
+            agents.prepare()
         case .hold:
-            print("[ptt] HOLD")
-            fflush(stdout)
+            switchAgent()
         case nil:
             let cleaned = line.trimmingCharacters(in: CharacterSet(charactersIn: "> \t\r\n"))
             if !isReady && !cleaned.isEmpty {
@@ -1115,36 +1140,11 @@ final class PuckPTT: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, 
 
 private let probeAgentIDs = ["com.anthropic.claudefordesktop", "com.openai.codex"]
 
-private func axString(_ e: AXUIElement, _ attr: String) -> String {
-    var v: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(e, attr as CFString, &v) == .success, let v = v else { return "" }
-    if let s = v as? String { return s }
-    if let n = v as? NSNumber { return n.stringValue }
-    return ""
-}
-
-private func axControls(in app: AXUIElement) -> [AXUIElement] {
-    var found: [AXUIElement] = []
-    func walk(_ e: AXUIElement, _ depth: Int) {
-        guard depth < 60 else { return }
-        let role = axString(e, kAXRoleAttribute)
-        if role == kAXButtonRole || role == kAXCheckBoxRole || role == "AXToggle" { found.append(e) }
-        var kids: CFTypeRef?
-        if AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &kids) == .success,
-           let arr = kids as? [AXUIElement] {
-            for k in arr { walk(k, depth + 1) }
-        }
-    }
-    walk(app, 0)
-    return found
-}
-
 private func axApp(for bundleID: String) -> AXUIElement? {
     guard let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else { return nil }
     let app = AXUIElementCreateApplication(running.processIdentifier)
-    for axSwitch in ["AXManualAccessibility", "AXEnhancedUserInterface"] {
-        let r = AXUIElementSetAttributeValue(app, axSwitch as CFString, kCFBooleanTrue)
-        print("[probe] \(bundleID): set \(axSwitch) → \(r.rawValue)")
+    for (attr, r) in enableAccessibilityTree(app).sorted(by: { $0.key < $1.key }) {
+        print("[probe] \(bundleID): set \(attr) → \(r.rawValue)")
     }
     return app
 }

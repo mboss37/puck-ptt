@@ -19,7 +19,7 @@
 - Claude: enable AX with `AXManualAccessibility = true` (accepted). ChatGPT: rejects both `AXManualAccessibility` (-25205) and `AXEnhancedUserInterface` (-25208) but exposes its tree anyway once PuckPTT is trusted; setting the attributes is harmless, so set both on every agent.
 - Mute buttons (verified in Task 1, pressed both ways with `AXPress`):
   - Claude: `AXButton`, title `Turn off microphone` (live) ↔ `Turn on microphone` (muted).
-  - ChatGPT: `AXCheckBox`, title `Mute microphone` + `AXValue` 0 (live) ↔ `Unmute microphone` + `AXValue` 1 (muted). A plain `AXButton` with the same title also exists: match the `AXCheckBox`.
+  - ChatGPT: title `Mute microphone` (live) ↔ `Unmute microphone` (muted). The control is sometimes an `AXCheckBox`, sometimes only an `AXButton` (seen in Task 4); both toggle with `AXPress`, so match by title in any role.
   - An app muted in-app still shows as recording in Core Audio, so it stays in the live set.
 - Dev builds: `make app SIGN_ID="Apple Development: …"` so the Accessibility grant survives rebuilds. Launch through `open` (not from a shell) so macOS checks PuckPTT's own permission.
 - `LSMinimumSystemVersion` becomes `14.2`.
