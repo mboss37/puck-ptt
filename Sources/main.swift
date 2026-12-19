@@ -706,18 +706,21 @@ final class PuckPTT: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, 
 
     private func switchAgent() {
         guard isReady else { return }
-        switch agents.switchToNext() {
-        case .success(let agent):
-            agentError = nil
-            print("[agent] Switched to \(agent.displayName)")
-            sendPuckCommand("LED3.set();setTimeout(function(){LED3.reset();},200);")
-        case .failure(let error):
-            agentError = error.message
-            print("[agent] Switch failed: \(error.message)")
-            sendPuckCommand("LED1.set();setTimeout(function(){LED1.reset();},200);")
+        agents.switchToNext { [weak self] result in
+            guard let self = self else { return }
+            switch result {
+            case .success(let agent):
+                self.agentError = nil
+                print("[agent] Switched to \(agent.displayName)")
+                self.sendPuckCommand("LED3.set();setTimeout(function(){LED3.reset();},200);")
+            case .failure(let error):
+                self.agentError = error.message
+                print("[agent] Switch failed: \(error.message)")
+                self.sendPuckCommand("LED1.set();setTimeout(function(){LED1.reset();},200);")
+            }
+            fflush(stdout)
+            self.refreshStatusUI()
         }
-        fflush(stdout)
-        refreshStatusUI()
     }
 
     private func forgetDeviceAndRescan() {
@@ -1088,7 +1091,6 @@ final class PuckPTT: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, 
             }
         case .tap:
             toggleMic()
-            agents.prepare()
         case .hold:
             switchAgent()
         case nil:

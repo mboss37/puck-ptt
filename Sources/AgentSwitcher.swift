@@ -2,20 +2,6 @@ import AppKit
 import ApplicationServices
 import CoreAudio
 
-enum AgentSwitchError: Error {
-    case notTrusted
-    case onlyOneLive
-    case muteButtonMissing(Agent)
-
-    var message: String {
-        switch self {
-        case .notTrusted: return "Allow PuckPTT under Accessibility"
-        case .onlyOneLive: return "Only one voice session open"
-        case .muteButtonMissing(let agent): return "\(agent.displayName) mute button not found"
-        }
-    }
-}
-
 func axString(_ e: AXUIElement, _ attr: String) -> String {
     var v: CFTypeRef?
     guard AXUIElementCopyAttributeValue(e, attr as CFString, &v) == .success, let v = v else { return "" }
@@ -24,20 +10,40 @@ func axString(_ e: AXUIElement, _ attr: String) -> String {
     return ""
 }
 
+private func axChildren(_ e: AXUIElement) -> [AXUIElement] {
+    var kids: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &kids) == .success,
+          let arr = kids as? [AXUIElement] else { return [] }
+    return arr
+}
+
+private func isControl(_ e: AXUIElement) -> Bool {
+    let role = axString(e, kAXRoleAttribute)
+    return role == kAXButtonRole || role == kAXCheckBoxRole || role == "AXToggle"
+}
+
 func axControls(in app: AXUIElement) -> [AXUIElement] {
     var found: [AXUIElement] = []
     func walk(_ e: AXUIElement, _ depth: Int) {
         guard depth < 60 else { return }
-        let role = axString(e, kAXRoleAttribute)
-        if role == kAXButtonRole || role == kAXCheckBoxRole || role == "AXToggle" { found.append(e) }
-        var kids: CFTypeRef?
-        if AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &kids) == .success,
-           let arr = kids as? [AXUIElement] {
-            for k in arr { walk(k, depth + 1) }
-        }
+        if isControl(e) { found.append(e) }
+        for k in axChildren(e) { walk(k, depth + 1) }
     }
     walk(app, 0)
     return found
+}
+
+/// Depth-first search that stops at the first control whose title is one of `titles`.
+private func axFirstControl(in root: AXUIElement, titledAnyOf titles: Set<String>) -> AXUIElement? {
+    func walk(_ e: AXUIElement, _ depth: Int) -> AXUIElement? {
+        guard depth < 60 else { return nil }
+        if isControl(e), titles.contains(axString(e, kAXTitleAttribute)) { return e }
+        for k in axChildren(e) {
+            if let hit = walk(k, depth + 1) { return hit }
+        }
+        return nil
+    }
+    return walk(root, 0)
 }
 
 /// Electron/Chromium apps build their accessibility tree only on request.
@@ -48,11 +54,6 @@ func enableAccessibilityTree(_ app: AXUIElement) -> [String: AXError] {
         results[attr] = AXUIElementSetAttributeValue(app, attr as CFString, kCFBooleanTrue)
     }
     return results
-}
-
-private struct MicControl {
-    let element: AXUIElement
-    let isMuted: Bool
 }
 
 private extension Agent {
@@ -71,8 +72,15 @@ private extension Agent {
     }
 }
 
+/// Accessibility calls are cross-process and can block for seconds on a stalled app, so they run on
+/// their own serial queue with a short messaging timeout; results come back on the main queue.
 final class AgentSwitcher {
     private(set) var active: Agent?
+
+    private let queue = DispatchQueue(label: "io.github.mboss37.puckptt.agents")
+    private let messagingTimeout: Float = 0.5
+    private var enabledPIDs: Set<pid_t> = []
+    private var cachedButtons: [Agent: (pid: pid_t, element: AXUIElement)] = [:]
 
     func liveAgents() -> Set<Agent> {
         var addr = AudioObjectPropertyAddress(
@@ -112,15 +120,29 @@ final class AgentSwitcher {
         return live
     }
 
-    /// Turns on the agents' accessibility trees ahead of a switch, so the first hold finds the buttons.
+    /// Turns on the agents' accessibility trees ahead of the first hold.
     func prepare() {
-        guard AXIsProcessTrusted() else { return }
-        for agent in liveAgents() {
-            if let app = axApp(for: agent) { enableAccessibilityTree(app) }
+        queue.async { [self] in
+            guard AXIsProcessTrusted() else { return }
+            for agent in liveAgents() { _ = axApp(for: agent) }
         }
     }
 
-    func switchToNext() -> Result<Agent, AgentSwitchError> {
+    func switchToNext(completion: @escaping (Result<Agent, AgentSwitchError>) -> Void) {
+        let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        queue.async { [self] in
+            let result = performSwitchOnQueue(frontmostBundleID: frontmost)
+            DispatchQueue.main.async {
+                if case .success(let target) = result {
+                    self.active = target
+                    NSRunningApplication.runningApplications(withBundleIdentifier: target.appBundleID).first?.activate()
+                }
+                completion(result)
+            }
+        }
+    }
+
+    private func performSwitchOnQueue(frontmostBundleID: String?) -> Result<Agent, AgentSwitchError> {
         guard AXIsProcessTrusted() else {
             let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
             _ = AXIsProcessTrustedWithOptions(options)
@@ -129,50 +151,53 @@ final class AgentSwitcher {
         let live = liveAgents()
         guard live.count >= 2 else { return .failure(.onlyOneLive) }
 
-        var controls: [Agent: MicControl] = [:]
+        var buttons: [Agent: AXUIElement] = [:]
+        var muted: [Agent: Bool] = [:]
         for agent in live {
-            guard let control = micControl(for: agent) else { return .failure(.muteButtonMissing(agent)) }
-            controls[agent] = control
+            guard let (element, isMuted) = micButton(for: agent) else { return .failure(.muteButtonMissing(agent)) }
+            buttons[agent] = element
+            muted[agent] = isMuted
         }
 
-        let unmuted = controls.filter { !$0.value.isMuted }.map(\.key)
-        let current = unmuted.count == 1 ? unmuted[0] : frontmostAgent(in: live)
-        guard let target = nextAgent(after: current, live: live) else { return .failure(.onlyOneLive) }
-
-        // Mute before unmuting so two agents never hear you at once.
-        for (agent, control) in controls where agent != target && !control.isMuted {
-            AXUIElementPerformAction(control.element, kAXPressAction as CFString)
+        let unmuted = muted.filter { !$0.value }.map(\.key)
+        let frontmost = frontmostBundleID.flatMap(agent(forRecorderBundleID:)).flatMap { live.contains($0) ? $0 : nil }
+        let current = unmuted.count == 1 ? unmuted[0] : frontmost
+        return performSwitch(muted: muted, current: current) { agent in
+            guard let element = buttons[agent] else { return false }
+            return AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
         }
-        if let control = controls[target], control.isMuted {
-            AXUIElementPerformAction(control.element, kAXPressAction as CFString)
-        }
-        NSRunningApplication.runningApplications(withBundleIdentifier: target.appBundleID).first?.activate()
-        active = target
-        return .success(target)
     }
 
-    private func axApp(for agent: Agent) -> AXUIElement? {
+    private func axApp(for agent: Agent) -> (pid: pid_t, element: AXUIElement)? {
         guard let running = NSRunningApplication.runningApplications(withBundleIdentifier: agent.appBundleID).first else { return nil }
-        return AXUIElementCreateApplication(running.processIdentifier)
-    }
-
-    private func micControl(for agent: Agent) -> MicControl? {
-        guard let app = axApp(for: agent) else { return nil }
-        enableAccessibilityTree(app)
-        let controls = axControls(in: app)
-        for element in controls {
-            switch axString(element, kAXTitleAttribute) {
-            case agent.liveTitle: return MicControl(element: element, isMuted: false)
-            case agent.mutedTitle: return MicControl(element: element, isMuted: true)
-            default: continue
-            }
+        let pid = running.processIdentifier
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, messagingTimeout)
+        if !enabledPIDs.contains(pid) {
+            enableAccessibilityTree(app)
+            enabledPIDs.insert(pid)
         }
-        return nil
+        return (pid, app)
     }
 
-    private func frontmostAgent(in live: Set<Agent>) -> Agent? {
-        guard let id = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
-              let agent = agent(forRecorderBundleID: id), live.contains(agent) else { return nil }
-        return agent
+    private func micButton(for agent: Agent) -> (AXUIElement, Bool)? {
+        guard let (pid, app) = axApp(for: agent) else { return nil }
+        let titles: Set<String> = [agent.liveTitle, agent.mutedTitle]
+
+        if let cached = cachedButtons[agent], cached.pid == pid {
+            let title = axString(cached.element, kAXTitleAttribute)
+            if titles.contains(title) { return (cached.element, title == agent.mutedTitle) }
+        }
+        // A freshly enabled Chromium tree fills in over a moment; this queue can afford to wait.
+        for attempt in 0..<4 {
+            if let element = axFirstControl(in: app, titledAnyOf: titles) {
+                AXUIElementSetMessagingTimeout(element, messagingTimeout)
+                cachedButtons[agent] = (pid, element)
+                return (element, axString(element, kAXTitleAttribute) == agent.mutedTitle)
+            }
+            if attempt < 3 { Thread.sleep(forTimeInterval: 0.5) }
+        }
+        cachedButtons[agent] = nil
+        return nil
     }
 }

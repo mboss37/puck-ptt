@@ -8,6 +8,7 @@ PLIST := Resources/Info.plist
 DMG := $(APP_NAME).dmg
 STAGE := dmg-stage
 SIGN_ID ?= -
+TARGET := -target arm64-apple-macos14.2
 FRAMEWORKS := -framework AppKit -framework CoreBluetooth -framework CoreAudio -framework ApplicationServices
 
 .PHONY: all build app dmg test unit handshake clean
@@ -15,13 +16,13 @@ FRAMEWORKS := -framework AppKit -framework CoreBluetooth -framework CoreAudio -f
 all: app
 
 build: $(SRC)
-	swiftc -O $(SRC) -o $(BINARY) $(FRAMEWORKS)
+	swiftc -O $(TARGET) $(SRC) -o $(BINARY) $(FRAMEWORKS)
 
 app: $(SRC) $(PLIST)
 	rm -rf $(BUNDLE)
 	mkdir -p $(BUNDLE)/Contents/MacOS
 	cp $(PLIST) $(BUNDLE)/Contents/Info.plist
-	swiftc -O $(SRC) -o $(BUNDLE)/Contents/MacOS/$(APP_NAME) $(FRAMEWORKS)
+	swiftc -O $(TARGET) $(SRC) -o $(BUNDLE)/Contents/MacOS/$(APP_NAME) $(FRAMEWORKS)
 	cp $(BUNDLE)/Contents/MacOS/$(APP_NAME) $(BINARY)
 	codesign --force --deep --sign "$(SIGN_ID)" $(BUNDLE)
 

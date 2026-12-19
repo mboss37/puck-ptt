@@ -22,4 +22,19 @@ check(parsePuckLine("PTT:TAP") == .tap, "tap line")
 check(parsePuckLine("PTT:READY") == .ready, "ready line")
 check(parsePuckLine("junk") == nil, "unknown line")
 
+var pressed: [Agent] = []
+var result = performSwitch(muted: [.claude: false, .chatgpt: true], current: .claude) { pressed.append($0); return true }
+check(result == .success(.chatgpt) && pressed == [.claude, .chatgpt], "switch mutes Claude before unmuting ChatGPT")
+
+pressed = []
+result = performSwitch(muted: [.claude: false, .chatgpt: true], current: .claude) { pressed.append($0); return $0 != .claude }
+check(result == .failure(.pressFailed(.claude)) && pressed == [.claude], "failed mute stops before unmuting the target")
+
+pressed = []
+result = performSwitch(muted: [.claude: false, .chatgpt: true], current: .claude) { pressed.append($0); return $0 != .chatgpt }
+check(result == .failure(.pressFailed(.chatgpt)), "failed unmute is reported, not success")
+
+result = performSwitch(muted: [.claude: false], current: .claude) { _ in true }
+check(result == .failure(.onlyOneLive), "one live agent: no switch")
+
 exit(failures == 0 ? 0 : 1)

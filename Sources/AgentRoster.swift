@@ -33,6 +33,33 @@ func nextAgent(after current: Agent?, live: Set<Agent>) -> Agent? {
     return order[(i + 1) % order.count]
 }
 
+enum AgentSwitchError: Error, Equatable {
+    case notTrusted
+    case onlyOneLive
+    case muteButtonMissing(Agent)
+    case pressFailed(Agent)
+
+    var message: String {
+        switch self {
+        case .notTrusted: return "Allow PuckPTT under Accessibility"
+        case .onlyOneLive: return "Need two voice sessions open"
+        case .muteButtonMissing(let agent): return "\(agent.displayName) mute button not found"
+        case .pressFailed(let agent): return "\(agent.displayName) mute button didn't respond"
+        }
+    }
+}
+
+/// `muted` holds every live agent and whether it is muted in its app. Mutes go first so two agents never hear the user at once;
+/// any failed press stops the switch.
+func performSwitch(muted: [Agent: Bool], current: Agent?, press: (Agent) -> Bool) -> Result<Agent, AgentSwitchError> {
+    guard let target = nextAgent(after: current, live: Set(muted.keys)) else { return .failure(.onlyOneLive) }
+    for agent in Agent.allCases where agent != target && muted[agent] == false {
+        guard press(agent) else { return .failure(.pressFailed(agent)) }
+    }
+    if muted[target] == true, !press(target) { return .failure(.pressFailed(target)) }
+    return .success(target)
+}
+
 enum PuckEvent { case ready, tap, hold }
 
 func parsePuckLine(_ line: String) -> PuckEvent? {
