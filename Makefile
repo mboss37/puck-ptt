@@ -7,7 +7,7 @@ DMG := $(APP_NAME).dmg
 STAGE := dmg-stage
 FRAMEWORKS := -framework AppKit -framework CoreBluetooth -framework CoreAudio
 
-.PHONY: all build app dmg test clean
+.PHONY: all build app dmg test handshake clean
 
 all: app
 
@@ -30,7 +30,10 @@ dmg: app
 	hdiutil create -volname "$(APP_NAME)" -srcfolder $(STAGE) -ov -format UDZO $(DMG)
 	rm -rf $(STAGE)
 
-test: build
+test:
+	scripts/check-backlog.sh
+
+handshake: build
 	./$(BINARY) --test
 
 clean:

@@ -13,3 +13,6 @@ dmg-stage/
 __pycache__/
 *.py[cod]
 .venv/
+
+# Plan execution scratch
+.superpowers/
