@@ -5,7 +5,8 @@ SRC := puck_ptt.swift
 PLIST := Resources/Info.plist
 DMG := $(APP_NAME).dmg
 STAGE := dmg-stage
-FRAMEWORKS := -framework AppKit -framework CoreBluetooth -framework CoreAudio
+SIGN_ID ?= -
+FRAMEWORKS := -framework AppKit -framework CoreBluetooth -framework CoreAudio -framework ApplicationServices
 
 .PHONY: all build app dmg test handshake clean
 
@@ -20,7 +21,7 @@ app: $(SRC) $(PLIST)
 	cp $(PLIST) $(BUNDLE)/Contents/Info.plist
 	swiftc -O $(SRC) -o $(BUNDLE)/Contents/MacOS/$(APP_NAME) $(FRAMEWORKS)
 	cp $(BUNDLE)/Contents/MacOS/$(APP_NAME) $(BINARY)
-	codesign --force --deep --sign - $(BUNDLE)
+	codesign --force --deep --sign "$(SIGN_ID)" $(BUNDLE)
 
 dmg: app
 	rm -rf $(STAGE) $(DMG)

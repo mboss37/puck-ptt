@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import CoreBluetooth
 import CoreAudio
+import ApplicationServices
 
 // MARK: - Constants
 
@@ -1104,9 +1105,96 @@ final class PuckPTT: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, 
     }
 }
 
+// MARK: - Agent probe (Accessibility)
+
+private let probeAgentIDs = ["com.anthropic.claudefordesktop", "com.openai.codex"]
+
+private func axString(_ e: AXUIElement, _ attr: String) -> String {
+    var v: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(e, attr as CFString, &v) == .success, let v = v else { return "" }
+    if let s = v as? String { return s }
+    if let n = v as? NSNumber { return n.stringValue }
+    return ""
+}
+
+private func axControls(in app: AXUIElement) -> [AXUIElement] {
+    var found: [AXUIElement] = []
+    func walk(_ e: AXUIElement, _ depth: Int) {
+        guard depth < 60 else { return }
+        let role = axString(e, kAXRoleAttribute)
+        if role == kAXButtonRole || role == kAXCheckBoxRole || role == "AXToggle" { found.append(e) }
+        var kids: CFTypeRef?
+        if AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &kids) == .success,
+           let arr = kids as? [AXUIElement] {
+            for k in arr { walk(k, depth + 1) }
+        }
+    }
+    walk(app, 0)
+    return found
+}
+
+private func axApp(for bundleID: String) -> AXUIElement? {
+    guard let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else { return nil }
+    let app = AXUIElementCreateApplication(running.processIdentifier)
+    for axSwitch in ["AXManualAccessibility", "AXEnhancedUserInterface"] {
+        let r = AXUIElementSetAttributeValue(app, axSwitch as CFString, kCFBooleanTrue)
+        print("[probe] \(bundleID): set \(axSwitch) → \(r.rawValue)")
+    }
+    return app
+}
+
+private func controlsWhenReady(in app: AXUIElement) -> [AXUIElement] {
+    var controls: [AXUIElement] = []
+    for _ in 0..<8 {
+        controls = axControls(in: app)
+        if controls.count > 3 { break }
+        Thread.sleep(forTimeInterval: 1.0)
+    }
+    return controls
+}
+
+private func describe(_ e: AXUIElement) -> String {
+    "role=\(axString(e, kAXRoleAttribute)) title='\(axString(e, kAXTitleAttribute))' desc='\(axString(e, kAXDescriptionAttribute))' value='\(axString(e, kAXValueAttribute))' help='\(axString(e, kAXHelpAttribute))' id='\(axString(e, "AXIdentifier"))'"
+}
+
+private func runProbe(arguments: [String]) -> Never {
+    let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+    guard AXIsProcessTrustedWithOptions(options) else {
+        print("[probe] grant Accessibility to PuckPTT, then rerun")
+        exit(7)
+    }
+    let pressTarget = arguments.firstIndex(of: "--probe-press").flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
+    let only = pressTarget ?? arguments.firstIndex(of: "--only").flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
+    let ids = probeAgentIDs.filter { only == nil || $0 == only }
+    let apps = ids.compactMap { id in axApp(for: id).map { (id, $0) } }
+
+    if let i = arguments.firstIndex(of: "--probe-press"), arguments.count > i + 2 {
+        let bundleID = arguments[i + 1], needle = arguments[i + 2].lowercased()
+        guard let app = apps.first(where: { $0.0 == bundleID })?.1 else { print("[probe] \(bundleID) not running"); exit(8) }
+        guard let target = controlsWhenReady(in: app).first(where: {
+            (axString($0, kAXTitleAttribute) + " " + axString($0, kAXDescriptionAttribute)).lowercased().contains(needle)
+        }) else { print("[probe] no control matching '\(needle)'"); exit(9) }
+        print("[probe] before: \(describe(target))")
+        print("[probe] AXPress → \(AXUIElementPerformAction(target, kAXPressAction as CFString).rawValue)")
+        Thread.sleep(forTimeInterval: 0.5)
+        print("[probe] after:  \(describe(target))")
+        exit(0)
+    }
+
+    for (bundleID, app) in apps {
+        let controls = controlsWhenReady(in: app)
+        print("[probe] \(bundleID): \(controls.count) controls")
+        for c in controls { print("  \(describe(c))") }
+    }
+    exit(0)
+}
+
 // MARK: - Main
 
 let args = CommandLine.arguments
+if args.contains("--probe-agents") || args.contains("--probe-press") {
+    runProbe(arguments: args)
+}
 let testMode = args.contains("--test")
 
 let app = NSApplication.shared
