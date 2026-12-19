@@ -8,3 +8,8 @@ dmg-stage/
 .DS_Store
 *.swp
 *~
+
+# Python (Linux companion)
+__pycache__/
+*.py[cod]
+.venv/

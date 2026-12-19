@@ -90,6 +90,19 @@ make clean   # Remove build artifacts
 
 ---
 
+## Linux Support
+
+A Python companion for Linux (BlueZ via `bleak` + PipeWire `wpctl`, PulseAudio `pactl`, or ALSA `amixer`) lives in [linux/](linux/README.md):
+
+```bash
+cd linux
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python3 puck_ptt.py
+```
+
+---
+
 ## Roadmap Ideas
 
 - Optional **Launch at Login** toggle in the menu bar menu
