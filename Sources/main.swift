@@ -21,7 +21,7 @@ private let nusRXUUID = CBUUID(string: "6E400003-B5A3-F393-E0A9-E50E24DCCA9E") /
 private let puckSetupScript = """
 \u{03}\u{10}try{if(global.__pttR)clearWatch(global.__pttR);}catch(e){}
 \u{10}LED1.reset();LED2.reset();LED3.reset();
-\u{10}global.__pttR=setWatch(function(){Bluetooth.println("PTT:TAP");},BTN,{edge:"rising",repeat:true,debounce:30});
+\u{10}global.__pttR=setWatch(function(e){Bluetooth.println(e.time-e.lastTime>=0.8?"PTT:HOLD":"PTT:TAP");},BTN,{edge:"falling",repeat:true,debounce:30});
 \u{10}Bluetooth.println("PTT:READY");
 
 """
@@ -1043,11 +1043,11 @@ final class PuckPTT: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, 
     }
 
     private func handleLine(_ line: String) {
-        let cleaned = line.trimmingCharacters(in: CharacterSet(charactersIn: "> \t\r\n"))
-        if cleaned == "PTT:READY" {
+        switch parsePuckLine(line) {
+        case .ready:
             handshakeTimeoutWork?.cancel()
             isReady = true
-            print("[ptt] READY! Tap once to unmute and talk, tap again to mute.")
+            print("[ptt] READY! Tap to mute/unmute, hold to switch voice agent.")
             if let device = mic.defaultInputDevice() {
                 print("[ptt] Active microphone: \(device.name)")
             }
@@ -1061,11 +1061,17 @@ final class PuckPTT: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, 
                 let ok = mic.setMuted(true, log: true)
                 statusBar?.setState(ok ? .muted : .error)
             }
-        } else if cleaned == "PTT:TAP" {
+        case .tap:
             toggleMic()
-        } else if !isReady && !cleaned.isEmpty {
-            print("[ble:rx] \(cleaned)")
+        case .hold:
+            print("[ptt] HOLD")
             fflush(stdout)
+        case nil:
+            let cleaned = line.trimmingCharacters(in: CharacterSet(charactersIn: "> \t\r\n"))
+            if !isReady && !cleaned.isEmpty {
+                print("[ble:rx] \(cleaned)")
+                fflush(stdout)
+            }
         }
     }
 

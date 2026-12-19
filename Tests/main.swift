@@ -17,4 +17,9 @@ check(nextAgent(after: .claude, live: [.claude]) == nil, "one live agent: no swi
 check(nextAgent(after: .chatgpt, live: [.claude]) == nil, "active agent's session ended, one left: no switch")
 check(nextAgent(after: nil, live: [.claude, .chatgpt]) == .claude, "no active agent: first live one")
 
+check(parsePuckLine(">PTT:HOLD\r") == .hold, "hold line with prompt and CR")
+check(parsePuckLine("PTT:TAP") == .tap, "tap line")
+check(parsePuckLine("PTT:READY") == .ready, "ready line")
+check(parsePuckLine("junk") == nil, "unknown line")
+
 exit(failures == 0 ? 0 : 1)

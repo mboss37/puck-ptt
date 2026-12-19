@@ -1,3 +1,5 @@
+import Foundation
+
 enum Agent: CaseIterable {
     case claude, chatgpt
 
@@ -29,4 +31,15 @@ func nextAgent(after current: Agent?, live: Set<Agent>) -> Agent? {
     let order = Agent.allCases.filter(live.contains)
     guard let current = current, let i = order.firstIndex(of: current) else { return order.first }
     return order[(i + 1) % order.count]
+}
+
+enum PuckEvent { case ready, tap, hold }
+
+func parsePuckLine(_ line: String) -> PuckEvent? {
+    switch line.trimmingCharacters(in: CharacterSet(charactersIn: "> \t\r\n")) {
+    case "PTT:READY": return .ready
+    case "PTT:TAP": return .tap
+    case "PTT:HOLD": return .hold
+    default: return nil
+    }
 }
