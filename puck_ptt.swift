@@ -397,7 +397,18 @@ final class MicController {
             if state.previousVolumes[ch] == nil {
                 var current: Float32 = 0
                 if AudioObjectGetPropertyData(device.id, &volAddr, 0, nil, &size, &current) == noErr {
-                    state.previousVolumes[ch] = current
+                    // Guard against capturing a leftover muted floor (e.g. if a previous
+                    // run was force-killed while muted). Persist the last real live volume.
+                    let savedKey = "LastLiveVol.\(device.uid).ch\(ch)"
+                    if current > 0.05 {
+                        state.previousVolumes[ch] = current
+                        UserDefaults.standard.set(current, forKey: savedKey)
+                    } else if let persisted = UserDefaults.standard.object(forKey: savedKey) as? NSNumber,
+                              persisted.floatValue > 0.05 {
+                        state.previousVolumes[ch] = persisted.floatValue
+                    } else {
+                        state.previousVolumes[ch] = 0.74
+                    }
                 }
             }
             var floor = mutedVolumeFloor
