@@ -795,7 +795,7 @@ final class PuckPTT: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, 
             self.central?.cancelPeripheralConnection(p)
         }
         handshakeTimeoutWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 6.0, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12.0, execute: work)
     }
 
     private func scheduleReconnect(delay: TimeInterval = 1.5) {
@@ -968,7 +968,8 @@ final class PuckPTT: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, 
     }
 
     private func handleLine(_ line: String) {
-        if line == "PTT:READY" {
+        let cleaned = line.trimmingCharacters(in: CharacterSet(charactersIn: "> \t\r\n"))
+        if cleaned == "PTT:READY" {
             handshakeTimeoutWork?.cancel()
             isReady = true
             print("[ptt] READY! Tap once to unmute and talk, tap again to mute.")
@@ -985,8 +986,11 @@ final class PuckPTT: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, 
                 let ok = mic.setMuted(true, log: true)
                 statusBar?.setState(ok ? .muted : .error)
             }
-        } else if line == "PTT:TAP" {
+        } else if cleaned == "PTT:TAP" {
             toggleMic()
+        } else if !isReady && !cleaned.isEmpty {
+            print("[ble:rx] \(cleaned)")
+            fflush(stdout)
         }
     }
 
