@@ -75,49 +75,91 @@ private extension Agent {
 /// Accessibility calls are cross-process and can block for seconds on a stalled app, so they run on
 /// their own serial queue with a short messaging timeout; results come back on the main queue.
 final class AgentSwitcher {
-    private(set) var active: Agent?
+    /// Called on the main queue with the agent that currently hears the user, nil when none is known.
+    var onCurrentAgentChange: ((Agent?) -> Void)?
+
+    private var active: Agent?
+    private var watchedProcesses: Set<AudioObjectID> = []
+    private lazy var audioListener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.audioChanged() }
 
     private let queue = DispatchQueue(label: "io.github.mboss37.puckptt.agents")
     private let messagingTimeout: Float = 0.5
     private var enabledPIDs: Set<pid_t> = []
     private var cachedButtons: [Agent: (pid: pid_t, element: AXUIElement)] = [:]
 
-    func liveAgents() -> Set<Agent> {
-        var addr = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyProcessObjectList,
+    private static let systemObject = AudioObjectID(kAudioObjectSystemObject)
+    private static var processListAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyProcessObjectList,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
+    private static var runningInputAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioProcessPropertyIsRunningInput,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
+
+    private func processObjects() -> [AudioObjectID] {
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(Self.systemObject, &Self.processListAddress, 0, nil, &size) == noErr, size > 0 else { return [] }
+        var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(Self.systemObject, &Self.processListAddress, 0, nil, &size, &ids) == noErr else { return [] }
+        return ids
+    }
+
+    private func recordingAgent(forProcess id: AudioObjectID) -> Agent? {
+        var bundleAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioProcessPropertyBundleID,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        let system = AudioObjectID(kAudioObjectSystemObject)
-        var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(system, &addr, 0, nil, &size) == noErr, size > 0 else { return [] }
-        var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(system, &addr, 0, nil, &size, &ids) == noErr else { return [] }
+        var cfValue: Unmanaged<CFString>?
+        var bundleSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(id, &bundleAddr, 0, nil, &bundleSize, &cfValue) == noErr,
+              let bundleID = cfValue?.takeRetainedValue() as String? else { return nil }
+        return agent(forRecorderBundleID: bundleID)
+    }
 
-        var live: Set<Agent> = []
-        for id in ids {
-            var inputAddr = AudioObjectPropertyAddress(
-                mSelector: kAudioProcessPropertyIsRunningInput,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
-            )
-            var running: UInt32 = 0
-            var runningSize = UInt32(MemoryLayout<UInt32>.size)
-            guard AudioObjectGetPropertyData(id, &inputAddr, 0, nil, &runningSize, &running) == noErr, running != 0 else { continue }
+    private func isRunningInput(_ id: AudioObjectID) -> Bool {
+        var running: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(id, &Self.runningInputAddress, 0, nil, &size, &running) == noErr && running != 0
+    }
 
-            var bundleAddr = AudioObjectPropertyAddress(
-                mSelector: kAudioProcessPropertyBundleID,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
-            )
-            var cfValue: Unmanaged<CFString>?
-            var bundleSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-            guard AudioObjectGetPropertyData(id, &bundleAddr, 0, nil, &bundleSize, &cfValue) == noErr,
-                  let bundleID = cfValue?.takeRetainedValue() as String?,
-                  let agent = agent(forRecorderBundleID: bundleID) else { continue }
-            live.insert(agent)
+    func liveAgents() -> Set<Agent> {
+        Set(processObjects().filter(isRunningInput).compactMap { recordingAgent(forProcess: $0) })
+    }
+
+    /// Watches Core Audio so the current agent is known from launch and follows voice sessions starting and ending.
+    func start() {
+        AudioObjectAddPropertyListenerBlock(Self.systemObject, &Self.processListAddress, DispatchQueue.main, audioListener)
+        audioChanged()
+    }
+
+    private func audioChanged() {
+        let agentProcesses = Set(processObjects().filter { recordingAgent(forProcess: $0) != nil })
+        for id in agentProcesses.subtracting(watchedProcesses) {
+            AudioObjectAddPropertyListenerBlock(id, &Self.runningInputAddress, DispatchQueue.main, audioListener)
         }
-        return live
+        for id in watchedProcesses.subtracting(agentProcesses) {
+            AudioObjectRemovePropertyListenerBlock(id, &Self.runningInputAddress, DispatchQueue.main, audioListener)
+        }
+        watchedProcesses = agentProcesses
+        queue.async { [self] in publishCurrent() }
+    }
+
+    /// Runs on `queue`. With one live session that agent hears the user; with several, the last switch target,
+    /// or failing that the single agent unmuted in its app.
+    private func publishCurrent() {
+        let live = liveAgents()
+        if live.count <= 1 {
+            active = live.first
+        } else if active.map({ !live.contains($0) }) ?? true {
+            let unmuted = AXIsProcessTrusted() ? live.filter { micButton(for: $0)?.1 == false } : []
+            active = unmuted.count == 1 ? unmuted.first : nil
+        }
+        let current = active
+        DispatchQueue.main.async { self.onCurrentAgentChange?(current) }
     }
 
     /// Turns on the agents' accessibility trees ahead of the first hold.
@@ -132,9 +174,12 @@ final class AgentSwitcher {
         let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         queue.async { [self] in
             let result = performSwitchOnQueue(frontmostBundleID: frontmost)
+            if case .success(let target) = result {
+                active = target
+                publishCurrent()
+            }
             DispatchQueue.main.async {
                 if case .success(let target) = result {
-                    self.active = target
                     NSRunningApplication.runningApplications(withBundleIdentifier: target.appBundleID).first?.activate()
                 }
                 completion(result)

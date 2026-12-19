@@ -56,6 +56,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private let onForgetDevice: () -> Void
     private let onSelectFloor: (Float32) -> Void
     private let statusText: () -> String
+    private let agentLabel: () -> String?
     private let isToggleEnabled: () -> Bool
 
     init(
@@ -65,6 +66,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         onForgetDevice: @escaping () -> Void,
         onQuit: @escaping () -> Void,
         statusText: @escaping () -> String,
+        agentLabel: @escaping () -> String?,
         isToggleEnabled: @escaping () -> Bool
     ) {
         self.onToggle = onToggle
@@ -72,8 +74,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         self.onForgetDevice = onForgetDevice
         self.onQuit = onQuit
         self.statusText = statusText
+        self.agentLabel = agentLabel
         self.isToggleEnabled = isToggleEnabled
-        self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.statusMenuItem = NSMenuItem(title: "Connecting...", action: nil, keyEquivalent: "")
         self.statusMenuItem.isEnabled = false
         self.toggleMenuItem = NSMenuItem(title: "Toggle Mic (or tap Puck.js)", action: nil, keyEquivalent: "t")
@@ -141,6 +144,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self = self, let button = self.statusItem.button else { return }
             button.image = self.image(for: state)
+            button.imagePosition = .imageLeft
+            button.title = self.agentLabel().map { " \($0)" } ?? ""
             let text = self.statusText()
             button.toolTip = text
             self.statusMenuItem.title = text
@@ -578,6 +583,7 @@ final class PuckPTT: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, 
     private var rxNotifying = false
     private let mic: MicController
     private let agents = AgentSwitcher()
+    private var currentAgent: Agent?
     private var statusBar: StatusBarController?
 
     private var rxBuffer = ""
@@ -630,9 +636,18 @@ final class PuckPTT: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, 
                 onForgetDevice: { [weak self] in self?.forgetDeviceAndRescan() },
                 onQuit: { [weak self] in self?.shutdown(exitCode: 0) },
                 statusText: { [weak self] in self?.currentStatusText() ?? "PuckPTT" },
+                agentLabel: { [weak self] in self?.currentAgent?.displayName },
                 isToggleEnabled: { [weak self] in self?.isReady ?? false }
             )
             statusBar?.setState(.connecting)
+        }
+
+        if !testMode {
+            agents.onCurrentAgentChange = { [weak self] agent in
+                self?.currentAgent = agent
+                self?.refreshStatusUI()
+            }
+            agents.start()
         }
 
         self.central = CBCentralManager(delegate: self, queue: nil)
@@ -664,7 +679,7 @@ final class PuckPTT: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, 
         var text = "Connected (\(connectedName)) • \(micName) • \(state)"
         if let error = agentError {
             text += " • \(error)"
-        } else if let agent = agents.active {
+        } else if let agent = currentAgent {
             text += " • Agent: \(agent.displayName)"
         }
         return text
