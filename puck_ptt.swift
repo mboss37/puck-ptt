@@ -223,6 +223,8 @@ final class MicController {
     }
 
     private var mutedDevices: [String: SavedDeviceState] = [:]
+    private var lastLiveVolumes: [String: [UInt32: Float32]] = [:]
+    private var lastWrittenLiveVolumes: [String: [UInt32: Float32]] = [:]
     private var defaultDeviceListener: AudioObjectPropertyListenerBlock?
     var mutedVolumeFloor: Float32
     var onDefaultDeviceChanged: (() -> Void)?
@@ -397,18 +399,28 @@ final class MicController {
             if state.previousVolumes[ch] == nil {
                 var current: Float32 = 0
                 if AudioObjectGetPropertyData(device.id, &volAddr, 0, nil, &size, &current) == noErr {
-                    // Guard against capturing a leftover muted floor or mid-ramp gain
-                    // (e.g. if a previous run was force-killed while muted).
+                    // Prevent dB-quantization ratchet: CoreAudio USB mics often round a
+                    // written scalar down by 1–2% on each restore. Only accept a fresh
+                    // live volume if the user moved it significantly (> 5%) away from
+                    // the value PuckPTT last wrote.
                     let savedKey = "LastLiveVol.\(device.uid).ch\(ch)"
-                    if current > 0.20 {
-                        state.previousVolumes[ch] = current
-                        UserDefaults.standard.set(current, forKey: savedKey)
-                    } else if let persisted = UserDefaults.standard.object(forKey: savedKey) as? NSNumber,
-                              persisted.floatValue > 0.20 {
-                        state.previousVolumes[ch] = persisted.floatValue
+                    let cached = lastLiveVolumes[device.uid]?[ch]
+                        ?? (UserDefaults.standard.object(forKey: savedKey) as? NSNumber)?.floatValue
+                    let lastWritten = lastWrittenLiveVolumes[device.uid]?[ch]
+
+                    let targetLive: Float32
+                    if let lastWritten = lastWritten, abs(current - lastWritten) < 0.05, let cached = cached, cached > 0.20 {
+                        targetLive = cached
+                    } else if current > 0.20 {
+                        targetLive = current
+                    } else if let cached = cached, cached > 0.20 {
+                        targetLive = cached
                     } else {
-                        state.previousVolumes[ch] = 0.74
+                        targetLive = 0.74
                     }
+                    state.previousVolumes[ch] = targetLive
+                    lastLiveVolumes[device.uid, default: [:]][ch] = targetLive
+                    UserDefaults.standard.set(targetLive, forKey: savedKey)
                 }
             }
             var floor = mutedVolumeFloor
@@ -478,6 +490,12 @@ final class MicController {
                 saved.deviceID, &volAddr, 0, nil,
                 UInt32(MemoryLayout<Float32>.size), &val
             )
+            var actual: Float32 = prevVol
+            var size = UInt32(MemoryLayout<Float32>.size)
+            _ = AudioObjectGetPropertyData(saved.deviceID, &volAddr, 0, nil, &size, &actual)
+            if let uid = copyStringProperty(deviceID: saved.deviceID, selector: kAudioDevicePropertyDeviceUID) {
+                lastWrittenLiveVolumes[uid, default: [:]][ch] = actual
+            }
         }
 
         if log {
