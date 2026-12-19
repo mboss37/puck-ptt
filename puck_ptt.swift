@@ -397,14 +397,14 @@ final class MicController {
             if state.previousVolumes[ch] == nil {
                 var current: Float32 = 0
                 if AudioObjectGetPropertyData(device.id, &volAddr, 0, nil, &size, &current) == noErr {
-                    // Guard against capturing a leftover muted floor (e.g. if a previous
-                    // run was force-killed while muted). Persist the last real live volume.
+                    // Guard against capturing a leftover muted floor or mid-ramp gain
+                    // (e.g. if a previous run was force-killed while muted).
                     let savedKey = "LastLiveVol.\(device.uid).ch\(ch)"
-                    if current > 0.05 {
+                    if current > 0.20 {
                         state.previousVolumes[ch] = current
                         UserDefaults.standard.set(current, forKey: savedKey)
                     } else if let persisted = UserDefaults.standard.object(forKey: savedKey) as? NSNumber,
-                              persisted.floatValue > 0.05 {
+                              persisted.floatValue > 0.20 {
                         state.previousVolumes[ch] = persisted.floatValue
                     } else {
                         state.previousVolumes[ch] = 0.74
@@ -482,7 +482,12 @@ final class MicController {
 
         if log {
             let name = copyStringProperty(deviceID: saved.deviceID, selector: kAudioObjectPropertyName) ?? "device \(saved.deviceID)"
-            print("[mic] LIVE    (\(name)) [restored]")
+            if let firstVol = saved.previousVolumes.values.first {
+                let pct = String(format: "%.0f%%", firstVol * 100.0)
+                print("[mic] LIVE    (\(name)) [restored \(pct)]")
+            } else {
+                print("[mic] LIVE    (\(name)) [restored]")
+            }
             fflush(stdout)
         }
     }
