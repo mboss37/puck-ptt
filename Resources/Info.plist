@@ -5,7 +5,7 @@
     <key>CFBundleExecutable</key>
     <string>PuckPTT</string>
     <key>CFBundleIdentifier</key>
-    <string>local.puck-ptt.app</string>
+    <string>io.github.mboss37.puckptt</string>
     <key>CFBundleName</key>
     <string>PuckPTT</string>
     <key>CFBundleDisplayName</key>

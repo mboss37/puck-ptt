@@ -53,7 +53,7 @@ Simple, zero-wear on the button, and works with **every** app that uses your Mac
 ### Build & Run
 
 ```bash
-git clone https://github.com/<your-username>/puck-ptt.git
+git clone https://github.com/mboss37/puck-ptt.git
 cd puck-ptt
 
 # Build PuckPTT.app and PuckPTT.dmg
